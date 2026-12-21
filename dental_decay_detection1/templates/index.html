@@ -3,14 +3,10 @@
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>DentalAI View</title>
+    <title>DentalAI View — Tooth Decay Detection</title>
 
-    <!-- Materialize + icons -->
     <link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet">
-    <link rel="stylesheet"
-          href="https://cdnjs.cloudflare.com/ajax/libs/materialize/1.0.0/css/materialize.min.css" />
-
-    <!-- project styles -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/materialize/1.0.0/css/materialize.min.css" />
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
@@ -39,7 +35,7 @@
     <section id="home" class="hero container">
         <div class="hero-left">
             <h1>Advanced Tooth Decay<br><span class="accent">AI Analysis</span></h1>
-            <p class="lead">Our AI helps detect and visualize tooth decay at early stages so you can act sooner.</p>
+            <p class="lead">Upload a dental X-ray — or try a built-in sample — to detect and visualize potential tooth decay using our Faster R-CNN (ResNet50-FPN) deep learning model.</p>
             <div class="hero-cta">
                 <a class="btn-large" href="#analysis">Start Analysis</a>
                 <a class="btn-flat" href="#decay">Learn more</a>
@@ -49,7 +45,7 @@
         <div class="hero-right">
             <div class="hero-image-frame">
                 <img src="{{ url_for('static', filename='dentist.jpeg') }}" alt="Dental Checkup">
-                <div class="image-caption">AI-powered analysis in progress</div>
+                <div class="image-caption">Faster R-CNN ResNet50-FPN • mAP 0.825</div>
             </div>
         </div>
     </section>
@@ -57,43 +53,43 @@
     <section id="decay" class="container section-decay">
         <h2 class="section-title center">Understanding Tooth Decay</h2>
 
-<div class="stages">
-    <div class="decay-card accent-blue">
-        <div class="top-accent"></div>
-        <div class="stage-body">
-            <div class="stage-icon">1</div>
-            <h4>Demineralization</h4>
-            <p>Earliest stage where minerals begin to weaken enamel and white spots may appear.</p>
-        </div>
-    </div>
+        <div class="stages">
+            <div class="decay-card accent-blue">
+                <div class="top-accent"></div>
+                <div class="stage-body">
+                    <div class="stage-icon">1</div>
+                    <h4>Demineralization</h4>
+                    <p>Earliest stage where minerals begin to weaken enamel and white spots may appear.</p>
+                </div>
+            </div>
 
-    <div class="decay-card accent-orange">
-        <div class="top-accent"></div>
-        <div class="stage-body">
-            <div class="stage-icon">2</div>
-            <h4>Enamel Decay</h4>
-            <p>Bacteria break down enamel creating visible defects, discoloration or small holes.</p>
-        </div>
-    </div>
+            <div class="decay-card accent-orange">
+                <div class="top-accent"></div>
+                <div class="stage-body">
+                    <div class="stage-icon">2</div>
+                    <h4>Enamel Decay</h4>
+                    <p>Bacteria break down enamel creating visible defects, discoloration or small holes.</p>
+                </div>
+            </div>
 
-    <div class="decay-card accent-yellow">
-        <div class="top-accent"></div>
-        <div class="stage-body">
-            <div class="stage-icon">3</div>
-            <h4>Dentin Decay</h4>
-            <p>Decay reaches dentin causing sensitivity and progression toward deeper tissues.</p>
-        </div>
-    </div>
+            <div class="decay-card accent-yellow">
+                <div class="top-accent"></div>
+                <div class="stage-body">
+                    <div class="stage-icon">3</div>
+                    <h4>Dentin Decay</h4>
+                    <p>Decay reaches dentin causing sensitivity and progression toward deeper tissues.</p>
+                </div>
+            </div>
 
-    <div class="decay-card accent-red">
-        <div class="top-accent"></div>
-        <div class="stage-body">
-            <div class="stage-icon">4</div>
-            <h4>Pulp Damage</h4>
-            <p>Severe decay reaching the pulp — pain, infection and urgent treatment required.</p>
+            <div class="decay-card accent-red">
+                <div class="top-accent"></div>
+                <div class="stage-body">
+                    <div class="stage-icon">4</div>
+                    <h4>Pulp Damage</h4>
+                    <p>Severe decay reaching the pulp — pain, infection and urgent treatment required.</p>
+                </div>
+            </div>
         </div>
-    </div>
-</div>
 
         <div class="tips">
             <h5>Prevention Tips</h5>
@@ -113,27 +109,56 @@
             <div class="analysis-left card">
                 <h5>Upload X‑ray</h5>
                 {% if message %}
-                <div class="notice">{{ message }}</div>
+                <div class="notice {{ message_type or '' }}">{{ message }}</div>
                 {% endif %}
 
-                <form method="post" enctype="multipart/form-data" class="upload-form">
+                <form method="post" action="/#analysis" enctype="multipart/form-data" class="upload-form js-analyze-form">
                     <div class="file-field input-field">
                         <div class="btn">
                             <span>Choose</span>
                             <input type="file" name="file" accept="image/*,.nrrd" required>
                         </div>
                         <div class="file-path-wrapper">
-                            <input class="file-path validate" type="text" placeholder="Upload tooth X‑ray">
+                            <input class="file-path validate" type="text" placeholder="JPG, PNG, WebP, or NRRD">
                         </div>
                     </div>
-                    <button class="btn full-width" type="submit">Analyze</button>
+
+                    <div class="threshold-box">
+                        <label for="thresholdSlider">
+                            Confidence Threshold: <strong id="thresholdVal">{{ threshold or '0.30' }}</strong>
+                        </label>
+                        <input id="thresholdSlider" class="browser-default" type="range" name="threshold" min="0.10" max="0.90" step="0.05" value="{{ threshold or '0.30' }}">
+                    </div>
+
+                    <button class="btn full-width" type="submit">Analyze X‑ray</button>
                 </form>
 
-                {% if decay_percent %}
+                {% if samples %}
+                <div class="samples-box">
+                    <div class="samples-title">No X‑ray handy? Try a sample:</div>
+                    <div class="samples-grid">
+                        {% for s in samples %}
+                        <form method="post" action="/#analysis" class="js-analyze-form sample-form">
+                            <input type="hidden" name="sample" value="{{ s.file }}">
+                            <input type="hidden" name="threshold" class="js-sample-threshold" value="{{ threshold or '0.30' }}">
+                            <button type="submit" class="sample-btn" title="Run AI on {{ s.label }}">
+                                <img src="{{ url_for('static', filename='samples/' + s.file) }}" alt="{{ s.label }}">
+                                <span>{{ s.label }}</span>
+                            </button>
+                        </form>
+                        {% endfor %}
+                    </div>
+                </div>
+                {% endif %}
+
+                {% if has_results %}
                 <div class="result-summary card-panel">
+                    <p><strong>Detected Regions:</strong> {{ detections|length }}</p>
                     <p><strong>Decay Area:</strong> {{ decay_percent }}%</p>
                     <p><strong>Advice:</strong> {{ advice_text }}</p>
-                    <a class="btn-small" href="{{ url_for('download_report') }}">Download Report</a>
+                    <a class="btn-small" href="{{ url_for('download_report', id=report_id) }}">
+                        Download PDF Report
+                    </a>
                 </div>
                 {% endif %}
             </div>
@@ -145,26 +170,63 @@
                 <div class="side-by-side-images">
                     {% if image_data_orig %}
                     <div class="img-block">
-                        <div class="img-title">Input</div>
+                        <div class="img-title">Input X‑ray</div>
                         <img class="zoomable" src="data:image/jpeg;base64,{{ image_data_orig }}" alt="Original">
                     </div>
                     {% endif %}
 
                     {% if image_data %}
                     <div class="img-block">
-                        <div class="img-title">Prediction</div>
+                        <div class="img-title">AI Prediction (click to zoom)</div>
                         <img class="zoomable" src="data:image/jpeg;base64,{{ image_data }}" alt="Prediction">
-                        <a class="btn-small" href="data:image/jpeg;base64,{{ image_data }}" download="prediction.jpg">Download</a>
+                        <a class="btn-small" href="data:image/jpeg;base64,{{ image_data }}" download="dental_prediction.jpg">Download Image</a>
                     </div>
                     {% endif %}
                 </div>
-                {% else %}
-                <div class="empty-state">Upload an X‑ray to see predictions here.</div>
+
+                {% if detections %}
+                <div class="detections-table-wrap">
+                    <table class="striped compact-table">
+                        <thead>
+                            <tr>
+                                <th>Region</th>
+                                <th>Confidence</th>
+                                <th>Area %</th>
+                                <th>Bounding Box</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for det in detections %}
+                            <tr>
+                                <td>Decay #{{ det.id }}</td>
+                                <td>{{ "%.1f"|format(det.confidence) }}%</td>
+                                <td>{{ "%.2f"|format(det.area_pct) }}%</td>
+                                <td>({{ det.box[0] }}, {{ det.box[1] }}, {{ det.box[2] }}, {{ det.box[3] }})</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
                 {% endif %}
+                {% else %}
+                <div class="empty-state">Upload an X‑ray or click one of the sample images on the left to see predictions here.</div>
+                {% endif %}
+
+                <p class="disclaimer">
+                    <strong>Note:</strong> This AI tool is an academic/portfolio demonstration and not a medical diagnosis. Always consult a qualified dentist for clinical evaluation.
+                </p>
             </div>
         </div>
     </section>
 </main>
+
+<div id="loadingOverlay" class="loading-overlay" aria-hidden="true">
+    <div class="loading-card">
+        <div class="spinner"></div>
+        <p>Analyzing X‑ray with Faster R‑CNN...</p>
+        <small>First run after idle may take a few extra seconds.</small>
+    </div>
+</div>
 
 <div id="modal-image" class="modal">
     <div class="modal-content">
@@ -175,30 +237,48 @@
     </div>
 </div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/materialize/1.0.0/js/materialize.min.js"></script>
+<footer class="site-footer">
+    <div class="container center">
+        <p>DentalAI View • Built by Farman with PyTorch, Faster R‑CNN &amp; Flask</p>
+    </div>
+</footer>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/materialize/1.0.0/js/materialize.min.js"></script>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
     M.AutoInit();
-
-    const elems = document.querySelectorAll('.modal');
-    M.Modal.init(elems, {});
+    M.Modal.init(document.querySelectorAll('.modal'), {});
 
     const zoomable = document.querySelectorAll('.zoomable');
     zoomable.forEach(img => {
         img.addEventListener('click', function () {
-            const src = this.getAttribute('src');
             const modal = M.Modal.getInstance(document.getElementById('modal-image'));
-            document.getElementById('modal-img').setAttribute('src', src);
+            document.getElementById('modal-img').setAttribute('src', this.getAttribute('src'));
             modal.open();
         });
     });
-});
 
-document.addEventListener('DOMContentLoaded', function () {
-  const btn = document.getElementById('navToggle');
-  const nav = document.getElementById('topNav');
-  btn && btn.addEventListener('click', () => nav.classList.toggle('open'));
+    const navBtn = document.getElementById('navToggle');
+    const nav = document.getElementById('topNav');
+    navBtn && navBtn.addEventListener('click', () => nav.classList.toggle('open'));
+
+    const slider = document.getElementById('thresholdSlider');
+    const sliderVal = document.getElementById('thresholdVal');
+    const sampleThresholds = document.querySelectorAll('.js-sample-threshold');
+    if (slider && sliderVal) {
+        slider.addEventListener('input', function () {
+            const val = parseFloat(this.value).toFixed(2);
+            sliderVal.textContent = val;
+            sampleThresholds.forEach(el => { el.value = val; });
+        });
+    }
+
+    const overlay = document.getElementById('loadingOverlay');
+    document.querySelectorAll('.js-analyze-form').forEach(form => {
+        form.addEventListener('submit', function () {
+            if (overlay) overlay.classList.add('active');
+        });
+    });
 });
 </script>
 

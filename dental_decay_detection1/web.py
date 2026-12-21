@@ -1,219 +1,406 @@
-import io
 import base64
-import tempfile
+import html
+import io
 import logging
 import os
+import secrets
+import tempfile
+import textwrap
+import threading
+from collections import OrderedDict
+from datetime import datetime, timezone
 
-import numpy as np
 import nrrd
-from flask import Flask, render_template, request, send_file, session
-from PIL import Image
+import numpy as np
+from flask import Flask, jsonify, render_template, request, send_file, session
+from PIL import Image, ImageDraw, ImageFont
 from waitress import serve
 
-# Import the smart inference function
-from smart_infer import smart_decay_infer
+from smart_infer import get_model_status, load_model, smart_decay_infer
 
-ckpt_path = '3.ckpt'
-host = '127.0.0.1'
-port = 5000
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CKPT_PATH = os.environ.get("MODEL_PATH", os.path.join(BASE_DIR, "3.ckpt"))
+HOST = os.environ.get("HOST", "0.0.0.0")
+PORT = int(os.environ.get("PORT", "7860"))
 
-logging.basicConfig(level=logging.INFO)
+ALLOWED_EXT = {"jpg", "jpeg", "png", "webp", "nrrd"}
+SAMPLE_FILES = {
+    "tooth-001.jpg": "Panoramic X-Ray 1",
+    "tooth-003.jpg": "Panoramic X-Ray 2",
+}
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
 log = logging.getLogger(__name__)
 
-app = Flask(__name__, static_folder="static", template_folder="templates")
-app.secret_key = 'your_secret_key'  # replace with secure key for production
+app = Flask(
+    __name__,
+    static_folder=os.path.join(BASE_DIR, "static"),
+    template_folder=os.path.join(BASE_DIR, "templates"),
+)
+app.secret_key = os.environ.get("SECRET_KEY", secrets.token_hex(32))
+app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024  # 16 MB upload limit
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 
-ALLOWED_EXT = {'jpg', 'jpeg', 'png', 'nrrd'}
+# Bounded in-memory report store so PDF downloads work reliably even inside iframes
+_REPORTS_LOCK = threading.Lock()
+_REPORTS: "OrderedDict[str, dict]" = OrderedDict()
+_MAX_REPORTS = 200
+
+
+def _store_report(payload: dict) -> str:
+    token = secrets.token_urlsafe(16)
+    with _REPORTS_LOCK:
+        _REPORTS[token] = payload
+        while len(_REPORTS) > _MAX_REPORTS:
+            _REPORTS.popitem(last=False)
+    return token
+
+
+def _get_report(token: str):
+    if not token:
+        return None
+    with _REPORTS_LOCK:
+        return _REPORTS.get(token)
 
 
 def allowed_file(filename: str) -> bool:
-    return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXT
+    return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXT
+
+
+def _encode_jpeg_b64(img: Image.Image) -> str:
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="JPEG", quality=92)
+    return base64.b64encode(buf.getvalue()).decode("utf-8")
 
 
 def read_uploaded_image(file_storage) -> Image.Image:
-    """
-    Return a PIL.Image from the uploaded FileStorage. Supports standard images and .nrrd files.
-    """
-    filename = getattr(file_storage, "filename", "")
-    ext = filename.rsplit('.', 1)[1].lower() if '.' in filename else ''
-    if ext == 'nrrd':
-        # read bytes to a temp file because nrrd.read expects a filename
-        with tempfile.NamedTemporaryFile(delete=False) as tmp:
-            tmp.write(file_storage.read())
-            tmp.flush()
-            tmp_name = tmp.name
-        pixels, _ = nrrd.read(tmp_name)
-        # Normalize/scaling to 0-255 then convert to uint8
-        pixels = (pixels - pixels.min()) / (pixels.max() - pixels.min()) * 255
-        pixels = pixels.squeeze().astype(np.uint8)
-        # ensure HxW xC ordering for PIL
-        if pixels.ndim == 2:
-            img = Image.fromarray(pixels)
-        else:
-            # swap axes if channels-first
-            if pixels.shape[0] in (1, 3) and pixels.shape[0] != pixels.shape[-1]:
-                pixels = np.moveaxis(pixels, 0, -1)
-            img = Image.fromarray(pixels)
-        return img
+    """Return a PIL.Image from an uploaded FileStorage (supports standard images and .nrrd)."""
+    filename = getattr(file_storage, "filename", "") or ""
+    ext = filename.rsplit(".", 1)[1].lower() if "." in filename else ""
+
+    if ext == "nrrd":
+        tmp_name = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".nrrd", delete=False) as tmp:
+                tmp.write(file_storage.read())
+                tmp.flush()
+                tmp_name = tmp.name
+
+            pixels, _ = nrrd.read(tmp_name)
+            pixels = np.asarray(pixels, dtype=np.float32)
+            p_min, p_max = float(pixels.min()), float(pixels.max())
+            if p_max > p_min:
+                pixels = (pixels - p_min) / (p_max - p_min) * 255.0
+            else:
+                pixels = np.zeros_like(pixels)
+            pixels = pixels.squeeze().astype(np.uint8)
+
+            if pixels.ndim == 2:
+                return Image.fromarray(pixels).convert("RGB")
+            if pixels.ndim == 3:
+                if pixels.shape[0] in (1, 3) and pixels.shape[0] != pixels.shape[-1]:
+                    pixels = np.moveaxis(pixels, 0, -1)
+                if pixels.shape[-1] == 1:
+                    pixels = pixels[:, :, 0]
+                return Image.fromarray(pixels).convert("RGB")
+            raise ValueError(f"Unsupported NRRD array shape: {pixels.shape}")
+        finally:
+            if tmp_name and os.path.exists(tmp_name):
+                try:
+                    os.remove(tmp_name)
+                except OSError:
+                    pass
     else:
-        # ensure the file pointer is at start
         try:
             file_storage.stream.seek(0)
         except Exception:
             pass
         img = Image.open(file_storage.stream if hasattr(file_storage, "stream") else file_storage)
-        return img.convert('RGB')
+        return img.convert("RGB")
 
 
-@app.route('/', methods=['GET', 'POST'])
-def upload_file():
+def _parse_threshold(raw_val) -> float:
     try:
-        if request.method == 'POST':
-            if 'file' not in request.files:
-                return render_template('index.html', message='No file part')
-            file = request.files['file']
-            if file.filename == '':
-                return render_template('index.html', message='No selected file')
+        val = float(raw_val)
+    except (TypeError, ValueError):
+        return 0.30
+    return max(0.10, min(0.95, val))
+
+
+@app.route("/health")
+def health():
+    status = get_model_status()
+    return jsonify({"status": "ok", "model": status}), 200
+
+
+@app.route("/", methods=["GET", "POST"])
+def index():
+    threshold = _parse_threshold(request.form.get("threshold", 0.30))
+    samples = [{"file": k, "label": v} for k, v in SAMPLE_FILES.items()]
+
+    if request.method == "GET":
+        return render_template("index.html", samples=samples, threshold=f"{threshold:.2f}")
+
+    try:
+        selected_sample = (request.form.get("sample") or "").strip()
+        source_label = ""
+
+        if selected_sample:
+            if selected_sample not in SAMPLE_FILES:
+                return render_template(
+                    "index.html",
+                    samples=samples,
+                    threshold=f"{threshold:.2f}",
+                    message="Invalid sample image selected.",
+                    message_type="error",
+                )
+            sample_path = os.path.join(app.static_folder, "samples", selected_sample)
+            if not os.path.isfile(sample_path):
+                return render_template(
+                    "index.html",
+                    samples=samples,
+                    threshold=f"{threshold:.2f}",
+                    message="Sample image file not found on server.",
+                    message_type="error",
+                )
+            img = Image.open(sample_path).convert("RGB")
+            source_label = SAMPLE_FILES[selected_sample]
+        else:
+            if "file" not in request.files:
+                return render_template(
+                    "index.html",
+                    samples=samples,
+                    threshold=f"{threshold:.2f}",
+                    message="Please choose an X-ray image or click a sample below.",
+                    message_type="error",
+                )
+            file = request.files["file"]
+            if not file or file.filename == "":
+                return render_template(
+                    "index.html",
+                    samples=samples,
+                    threshold=f"{threshold:.2f}",
+                    message="No file selected. Please choose an X-ray image.",
+                    message_type="error",
+                )
             if not allowed_file(file.filename):
-                return render_template('index.html', message='Unsupported file type')
-
-            # Read image (PIL.Image)
+                return render_template(
+                    "index.html",
+                    samples=samples,
+                    threshold=f"{threshold:.2f}",
+                    message="Unsupported file type. Upload JPG, PNG, WebP, or NRRD.",
+                    message_type="error",
+                )
             img = read_uploaded_image(file)
+            source_label = file.filename
 
-            # Original image base64 (for inline display if template expects it)
-            output = io.BytesIO()
-            img.save(output, format='JPEG')
-            image_data_bytes = output.getvalue()
-            image_data_orig = base64.b64encode(image_data_bytes).decode('utf-8')
+        image_data_orig = _encode_jpeg_b64(img)
+        image_data_np = np.array(img)
 
-            # Convert to numpy for model inference
-            image_data_np = np.array(img)
+        pred_np, decay_percent, advice_text, detections = smart_decay_infer(
+            image_data_np, CKPT_PATH, threshold=threshold
+        )
+        image_data_pred = _encode_jpeg_b64(Image.fromarray(pred_np.astype(np.uint8)))
 
-            # Use smart inference for decay detection
-            image_data_pred_np, decay_percent, advice_text = smart_decay_infer(image_data_np, ckpt_path)
+        report_payload = {
+            "source_label": source_label,
+            "decay_percent": float(decay_percent),
+            "advice_text": str(advice_text),
+            "detections": detections,
+            "threshold": float(threshold),
+            "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        }
+        report_id = _store_report(report_payload)
+        session["report_id"] = report_id
 
-            # Convert prediction image to base64 for template
-            img_pred = Image.fromarray(image_data_pred_np.astype(np.uint8))
-            output_pred = io.BytesIO()
-            img_pred.save(output_pred, format='JPEG')
-            image_data_pred = base64.b64encode(output_pred.getvalue()).decode('utf-8')
-
-            # store results in session for download route
-            session['decay_percent'] = float(decay_percent)
-            session['advice_text'] = str(advice_text)
-
-            return render_template(
-                'index.html',
-                message='File uploaded successfully',
-                image_data_orig=image_data_orig,
-                image_data=image_data_pred,
-                decay_percent=f"{decay_percent:.2f}",
-                advice_text=advice_text
-            )
-
-        # GET
-        return render_template('index.html')
-
-    except Exception as e:
-        log.exception("Error in upload_file")
-        return render_template('index.html', message=f"Error: {str(e)}")
+        return render_template(
+            "index.html",
+            samples=samples,
+            threshold=f"{threshold:.2f}",
+            message=f"Analysis complete for {source_label}",
+            message_type="success",
+            image_data_orig=image_data_orig,
+            image_data=image_data_pred,
+            decay_percent=f"{decay_percent:.2f}",
+            advice_text=advice_text,
+            detections=detections,
+            report_id=report_id,
+            has_results=True,
+        )
+    except Exception as exc:
+        log.exception("Error while processing image")
+        return render_template(
+            "index.html",
+            samples=samples,
+            threshold=f"{threshold:.2f}",
+            message=f"Analysis error: {exc}",
+            message_type="error",
+        )
 
 
-@app.route('/download_report')
+@app.route("/download_report")
 def download_report():
-    decay_percent = session.get('decay_percent', 0.0)
-    advice_text = session.get('advice_text', 'No advice available')
-    doctor_path = os.path.join(app.static_folder, 'doctor.webp')  # put doctor.jpg into static/
+    token = request.args.get("id") or session.get("report_id", "")
+    report = _get_report(token) or {
+        "source_label": "Dental X-ray",
+        "decay_percent": 0.0,
+        "advice_text": "No analysis data found. Please run an analysis first.",
+        "detections": [],
+        "threshold": 0.30,
+        "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+    }
+
+    decay_percent = float(report["decay_percent"])
+    advice_text = str(report["advice_text"])
+    detections = report.get("detections", [])
+    source_label = str(report.get("source_label", "Dental X-ray"))
+    timestamp = str(report.get("timestamp", ""))
+    threshold = float(report.get("threshold", 0.30))
+    doctor_path = os.path.join(app.static_folder, "doctor.webp")
+
     buf = io.BytesIO()
-
     try:
-        # Preferred: use reportlab if available for proper PDF layout
-        import importlib
-        try:
-            pagesizes = importlib.import_module('reportlab.lib.pagesizes')
-            pdfgen_canvas = importlib.import_module('reportlab.pdfgen.canvas')
-            lib_utils = importlib.import_module('reportlab.lib.utils')
-            platypus = importlib.import_module('reportlab.platypus')
-            styles_mod = importlib.import_module('reportlab.lib.styles')
-        except Exception:
-            # If reportlab isn't available, raise to trigger the Pillow fallback below
-            raise ImportError("reportlab not available")
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib.styles import getSampleStyleSheet
+        from reportlab.lib.utils import ImageReader
+        from reportlab.pdfgen import canvas as pdf_canvas
+        from reportlab.platypus import Paragraph
 
-        A4 = pagesizes.A4
-        canvas = pdfgen_canvas
-        ImageReader = lib_utils.ImageReader
-        Paragraph = platypus.Paragraph
-        getSampleStyleSheet = styles_mod.getSampleStyleSheet
-
-        c = canvas.Canvas(buf, pagesize=A4)
+        c = pdf_canvas.Canvas(buf, pagesize=A4)
         width, height = A4
 
-        # draw small doctor photo top-left
         if os.path.isfile(doctor_path):
-            img_reader = ImageReader(doctor_path)
-            img_w, img_h = 80, 80
-            c.drawImage(img_reader, 40, height - 40 - img_h, width=img_w, height=img_h, preserveAspectRatio=True)
+            try:
+                doc_rgb = Image.open(doctor_path).convert("RGB")
+                img_buf = io.BytesIO()
+                doc_rgb.save(img_buf, format="PNG")
+                img_buf.seek(0)
+                c.drawImage(
+                    ImageReader(img_buf),
+                    40,
+                    height - 115,
+                    width=72,
+                    height=72,
+                    preserveAspectRatio=True,
+                )
+            except Exception:
+                pass
 
-        # header + values
-        text_x = 140
-        text_y = height - 60
-        c.setFont("Helvetica-Bold", 16)
-        c.drawString(text_x, text_y, "DentalAI Report")
-        c.setFont("Helvetica", 12)
-        c.drawString(text_x, text_y - 26, f"Decay Area: {float(decay_percent):.2f}%")
+        c.setFont("Helvetica-Bold", 20)
+        c.setFillColor(colors.HexColor("#1e3a8a"))
+        c.drawString(128, height - 62, "DentalAI View — Analysis Report")
 
-        # wrapped advice
+        c.setFont("Helvetica", 10)
+        c.setFillColor(colors.HexColor("#475569"))
+        c.drawString(128, height - 80, f"Generated: {timestamp}")
+        c.drawString(128, height - 96, f"Input: {source_label[:65]}  |  Confidence Threshold: {threshold:.2f}")
+
+        c.setStrokeColor(colors.HexColor("#cbd5e1"))
+        c.line(40, height - 128, width - 40, height - 128)
+
+        y = height - 160
+        c.setFillColor(colors.black)
+        c.setFont("Helvetica-Bold", 13)
+        c.drawString(40, y, "Summary")
+        y -= 22
+
+        c.setFont("Helvetica", 11)
+        c.drawString(40, y, f"Detected Regions: {len(detections)}")
+        y -= 18
+        c.drawString(40, y, f"Estimated Decay Area: {decay_percent:.2f}% of image")
+        y -= 26
+
         styles = getSampleStyleSheet()
-        p = Paragraph(f"<b>Advice:</b> {advice_text}", styles["Normal"])
-        avail_w = width - text_x - 40
-        p.wrapOn(c, avail_w, height)
-        p.drawOn(c, text_x, text_y - 100)
+        advice_para = Paragraph(
+            f"<b>Recommendation:</b> {html.escape(advice_text)}",
+            styles["Normal"],
+        )
+        aw, ah = advice_para.wrap(width - 80, 200)
+        advice_para.drawOn(c, 40, y - ah)
+        y -= ah + 28
+
+        if detections:
+            c.setFont("Helvetica-Bold", 12)
+            c.drawString(40, y, "Detected Regions")
+            y -= 18
+            c.setFont("Helvetica-Bold", 10)
+            c.drawString(45, y, "Region")
+            c.drawString(125, y, "Confidence")
+            c.drawString(225, y, "Box Area %")
+            c.drawString(325, y, "Coordinates (x1, y1, x2, y2)")
+            y -= 14
+            c.line(40, y + 8, width - 40, y + 8)
+            c.setFont("Helvetica", 10)
+            for det in detections[:20]:
+                if y < 90:
+                    break
+                bx = det["box"]
+                c.drawString(45, y, f"Decay #{det['id']}")
+                c.drawString(125, y, f"{det['confidence']:.1f}%")
+                c.drawString(225, y, f"{det['area_pct']:.2f}%")
+                c.drawString(325, y, f"({bx[0]}, {bx[1]}, {bx[2]}, {bx[3]})")
+                y -= 16
+
+        disclaimer = Paragraph(
+            "<b>Disclaimer:</b> This report is generated by an AI research prototype (Faster R-CNN ResNet50-FPN) "
+            "for educational and demonstration purposes only. It is not a medical diagnosis. "
+            "Always consult a licensed dentist for clinical evaluation.",
+            styles["Normal"],
+        )
+        _, dh = disclaimer.wrap(width - 80, 120)
+        c.setStrokeColor(colors.HexColor("#e2e8f0"))
+        c.line(40, 40 + dh + 12, width - 40, 40 + dh + 12)
+        disclaimer.drawOn(c, 40, 40)
 
         c.showPage()
         c.save()
         buf.seek(0)
-        return send_file(buf, as_attachment=True, download_name="dental_report.pdf", mimetype="application/pdf")
-
+        return send_file(
+            buf,
+            as_attachment=True,
+            download_name="dental_report.pdf",
+            mimetype="application/pdf",
+        )
     except Exception:
-        # Fallback: create a single-page PDF using Pillow (no extra deps required)
-        from PIL import Image, ImageDraw, ImageFont
-        import textwrap
-
-        W, H = 595, 842  # approx A4 at 72dpi
-        page = Image.new('RGB', (W, H), 'white')
+        log.exception("ReportLab PDF generation failed; using Pillow fallback")
+        page = Image.new("RGB", (595, 842), "white")
         draw = ImageDraw.Draw(page)
-
-        # paste doctor photo if exists
-        if os.path.isfile(doctor_path):
-            doc_img = Image.open(doctor_path).convert('RGB')
-            doc_img.thumbnail((80, 80))
-            page.paste(doc_img, (40, 40))
-
-        x, y = 140, 60
-        try:
-            font_b = ImageFont.truetype("arial.ttf", 16)
-            font = ImageFont.truetype("arial.ttf", 12)
-        except Exception:
-            font_b = None
-            font = None
-
-        draw.text((x, y), "DentalAI Report", fill='black', font=font_b)
-        y += 30
-        draw.text((x, y), f"Decay Area: {float(decay_percent):.2f}%", fill='black', font=font)
-        y += 26
-
-        for line in textwrap.wrap(advice_text, width=60):
-            draw.text((x, y), line, fill='black', font=font)
+        font = ImageFont.load_default()
+        y = 40
+        for line in [
+            "DentalAI View - Analysis Report",
+            f"Generated: {timestamp}",
+            f"Input: {source_label}",
+            f"Detected Regions: {len(detections)}",
+            f"Decay Area: {decay_percent:.2f}%",
+            "",
+            "Recommendation:",
+        ] + textwrap.wrap(advice_text, width=72):
+            draw.text((40, y), line, fill="black", font=font)
             y += 18
+        page.save(buf, format="PDF")
+        buf.seek(0)
+        return send_file(
+            buf,
+            as_attachment=True,
+            download_name="dental_report.pdf",
+            mimetype="application/pdf",
+        )
 
-        out = io.BytesIO()
-        page.save(out, format='PDF')
-        out.seek(0)
-        return send_file(out, as_attachment=True, download_name="dental_report.pdf", mimetype="application/pdf")
+
+def _warmup_model():
+    try:
+        load_model(CKPT_PATH)
+    except Exception:
+        log.warning("Model warm-up failed; will retry on first request.")
 
 
-if __name__ == '__main__':
-    log.info("Starting server on %s:%s", host, port)
-    print(f"🦷 DentalAI Server running on http://{host}:{port}")
-    print("📁 Upload dental X-rays to detect decay areas!")
-    serve(app, host=host, port=port)
+if __name__ == "__main__":
+    if os.environ.get("PRELOAD_MODEL", "1") == "1":
+        threading.Thread(target=_warmup_model, daemon=True).start()
+    log.info("Starting DentalAI server on http://%s:%s", HOST, PORT)
+    serve(app, host=HOST, port=PORT, threads=4)

@@ -19,9 +19,9 @@ from waitress import serve
 from smart_infer import get_model_status, load_model, smart_decay_infer
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-CKPT_PATH = os.environ.get("MODEL_PATH", os.path.join(BASE_DIR, "3.ckpt"))
+CKPT_PATH = os.environ.get("MODEL_PATH", os.path.join(BASE_DIR, "dental_frcnn_hybrid_fc.onnx"))
 HOST = os.environ.get("HOST", "0.0.0.0")
-PORT = int(os.environ.get("PORT", "7860"))
+PORT = int(os.environ.get("PORT", "10000"))
 
 ALLOWED_EXT = {"jpg", "jpeg", "png", "webp", "nrrd"}
 SAMPLE_FILES = {
@@ -403,4 +403,4 @@ if __name__ == "__main__":
     if os.environ.get("PRELOAD_MODEL", "1") == "1":
         threading.Thread(target=_warmup_model, daemon=True).start()
     log.info("Starting DentalAI server on http://%s:%s", HOST, PORT)
-    serve(app, host=HOST, port=PORT, threads=4)
+    serve(app, host=HOST, port=PORT, threads=2)

@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: dentalai-view
+    runtime: docker
+    plan: free
+    rootDir: dental_decay_detection1
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: PRELOAD_MODEL
+        value: "1"
+      - key: MODEL_PATH
+        value: /app/dental_frcnn_hybrid_fc.onnx

@@ -1,61 +1,49 @@
 # DentalAI View — AI Tooth Decay Detection System
 
-**Live Demo:** https://dentalai-view-455641172649.us-central1.run.app  
-**Health Check:** https://dentalai-view-455641172649.us-central1.run.app/health
+An AI-powered web application that detects and visualizes potential tooth decay regions on dental X-rays using a **Faster R-CNN (ResNet50-FPN)** model optimized with **hybrid INT8 ONNX quantization** (**494 MB → 51.7 MB, 9.1× smaller**, runs smoothly on **free 512 MB RAM tiers** with zero PyTorch runtime overhead).
 
-An AI-powered web application that detects and visualizes potential tooth decay regions on dental X-rays using a **Faster R-CNN (ResNet50-FPN)** model trained on dental radiographs, deployed as a Docker container on **Google Cloud Run**.
+## Deploy on Render (Free — No Credit Card!)
+Click **New → Blueprint** on https://dashboard.render.com and select this repository (`farman868/Tooth-decay-detection-system-using-AI-`). Render reads [`render.yaml`](render.yaml) and deploys automatically!
 
 ## Key Features
-- **One-click sample X-rays** built in so anyone can test the model immediately without uploading a file
+- **One-click sample X-rays** built in so anyone can test immediately without uploading a file
 - Supports **JPG, PNG, WebP, and NRRD** medical image uploads (16 MB limit)
-- **Standalone PyTorch + torchvision loader** (no PyTorch Lightning dependency at inference time, auto-detects class count & architecture, CPU-safe)
+- **Quantized ONNXRuntime engine** (`dental_frcnn_hybrid_fc.onnx`, **51.7 MB**): hybrid INT8 ResNet50 backbone + FC head with FP32 FPN/RPN/ROI heads (~0.2 s load time, ~150 MB idle RAM, ~440 MB peak RAM)
 - Adjustable **confidence threshold slider**
-- Crisp RGB bounding-box annotations with confidence scores and **union decay area %** (prevents overlapping boxes from inflating area > 100%)
-- **Downloadable PDF Report** generated with ReportLab (works reliably even inside iframes via token-based report lookup)
-- Production-ready **Flask + Waitress + Docker** setup with background model warm-up and `/health` endpoint
+- Crisp Pillow-rendered bounding-box annotations with confidence scores and **union decay area %**
+- **Downloadable PDF Report** generated with ReportLab (works reliably inside iframes)
+- Production-ready **Flask + Waitress + Docker** setup with `/health` endpoint and `render.yaml`
 
 ## Tech Stack
-- **ML / Computer Vision:** PyTorch, torchvision (`fasterrcnn_resnet50_fpn`), OpenCV (headless), Pillow, NumPy, PyNRRD
+- **ML / Computer Vision:** PyTorch & torchvision (training/export), ONNX + ONNXRuntime (INT8 quantized inference), Pillow, NumPy, PyNRRD
 - **Backend:** Flask, Waitress, ReportLab
 - **Frontend:** HTML, CSS, Materialize CSS
-- **Deployment:** Docker, Google Cloud Run (`us-central1`, 2 vCPU, 2 GiB RAM, scales to zero)
+- **Deployment:** Docker, Render Free (`render.yaml`)
 
-## Model Weights
-The trained Faster R-CNN checkpoint (`3.ckpt`, ~471 MB) is excluded from Git via `.gitignore` due to GitHub's 100 MB file size limit. Place `3.ckpt` inside `dental_decay_detection1/` before running locally or building the Docker image.
+## Model Optimization Summary
+| Version | File Size | Idle RAM | Peak RAM |
+| :--- | :---: | :---: | :---: |
+| Original `3.ckpt` (PyTorch + AdamW states) | 494.4 MB | ~1,100 MB | ~1,500 MB |
+| Stripped FP32 ONNX | 165.6 MB | ~232 MB | ~558 MB |
+| **Hybrid INT8 ONNX (`dental_frcnn_hybrid_fc.onnx`)** | **51.7 MB** | **~150 MB** | **~440 MB** |
 
-*(Reported test mAP: `0.8251` on the Faster R-CNN bitewing/dental decay dataset.)*
+*(Original Faster R-CNN reported test mAP: `0.8251`.)*
 
 ## Run Locally with Docker
 ```bash
 cd dental_decay_detection1
 docker build -t dentalai-view .
-docker run -p 8080:8080 -e PORT=8080 dentalai-view
+docker run -p 10000:10000 -e PORT=10000 dentalai-view
 ```
-Then open `http://localhost:8080`.
+Open `http://localhost:10000`.
 
 ## Run Locally with Python
 ```bash
 cd dental_decay_detection1
-pip install --index-url https://download.pytorch.org/whl/cpu torch==2.5.1 torchvision==0.20.1
 pip install -r requirements.txt
-PORT=5000 python web.py
+python web.py
 ```
-Then open `http://127.0.0.1:5000`.
-
-## Deploy to Google Cloud Run
-```bash
-cd dental_decay_detection1
-gcloud run deploy dentalai-view \
-  --source . \
-  --region us-central1 \
-  --allow-unauthenticated \
-  --port 8080 \
-  --memory 2Gi \
-  --cpu 2 \
-  --min-instances 0 \
-  --max-instances 1 \
-  --timeout 120
-```
+Open `http://127.0.0.1:10000`.
 
 ## Disclaimer
 For educational and portfolio demonstration purposes only. Not a medical diagnosis. Always consult a licensed dentist for clinical evaluation.

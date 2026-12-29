@@ -1,5 +1,8 @@
 # DentalAI View — AI Tooth Decay Detection System
 
+**Live Demo:** https://dentalai-view.onrender.com  
+**Health Check:** https://dentalai-view.onrender.com/health
+
 An AI-powered web application that detects and visualizes potential tooth decay regions on dental X-rays using a **Faster R-CNN (ResNet50-FPN)** model optimized with **hybrid INT8 ONNX quantization** (**494 MB → 51.7 MB, 9.1× smaller**, runs smoothly on **free 512 MB RAM tiers** with zero PyTorch runtime overhead).
 
 ## Deploy on Render (Free — No Credit Card!)
